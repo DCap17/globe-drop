@@ -1,0 +1,1324 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>GLOBE DROP — Daily Tactical Cartography</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Inter & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;700;800&display=swap" rel="stylesheet">
+  <!-- D3 & TopoJSON for Crisp Country Borders -->
+  <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/topojson-client@3/dist/topojson-client.min.js"></script>
+
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'ui-monospace', 'monospace'],
+          }
+        }
+      }
+    };
+  </script>
+
+  <style>
+    :root {
+      --ocean: #060d18;
+      --land: #111e33;
+      --land-hover: #182b47;
+      --border: #38bdf8;
+      --accent: #38bdf8;
+      --amber: #f59e0b;
+      --emerald: #10b981;
+      --violet: #a78bfa;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background-color: #050a14;
+      color: #f1f5f9;
+      overflow-x: hidden;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    /* Tactical Glass Panels */
+    .glass {
+      background: rgba(11, 19, 34, 0.88);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+    }
+
+    /* Map Styling */
+    .country-path {
+      fill: var(--land);
+      stroke: rgba(56, 189, 248, 0.28);
+      stroke-width: 0.45;
+      transition: fill 0.14s ease, stroke 0.14s ease;
+    }
+    .country-path:hover {
+      fill: var(--land-hover);
+      stroke: rgba(56, 189, 248, 0.85);
+    }
+    .country-borders-mesh {
+      fill: none;
+      stroke: rgba(56, 189, 248, 0.42);
+      stroke-width: 0.45;
+      pointer-events: none;
+    }
+    .coastline-mesh {
+      fill: none;
+      stroke: rgba(56, 189, 248, 0.85);
+      stroke-width: 0.7;
+      filter: drop-shadow(0 0 2.5px rgba(56, 189, 248, 0.5));
+      pointer-events: none;
+    }
+
+    /* Animations */
+    @keyframes pinPop {
+      0% { transform: scale(0.2); opacity: 0; }
+      70% { transform: scale(1.25); opacity: 1; }
+      100% { transform: scale(1); opacity: 1; }
+    }
+    .pin-pop {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: pinPop 0.24s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    @keyframes radarPing {
+      0% { transform: scale(0.4); opacity: 0.9; }
+      100% { transform: scale(2.8); opacity: 0; }
+    }
+    .radar-ring {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: radarPing 1.7s ease-out infinite;
+    }
+
+    @keyframes anchorPulse {
+      0%, 100% { transform: scale(1); opacity: 0.85; }
+      50% { transform: scale(1.45); opacity: 0.35; }
+    }
+    .anchor-dot {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: anchorPulse 2s ease-in-out infinite;
+    }
+
+    @keyframes dashDraw {
+      from { stroke-dashoffset: 400; }
+      to { stroke-dashoffset: 0; }
+    }
+    .arc-draw {
+      animation: dashDraw 0.65s ease-out forwards;
+    }
+
+    @keyframes popIn {
+      from { opacity: 0; transform: scale(0.95) translateY(6px); }
+      to { opacity: 1; transform: scale(1) translateY(0); }
+    }
+    .animate-pop {
+      animation: popIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    .btn-press:active { transform: scale(0.96); }
+
+    /* Custom subtle scrollbars */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: rgba(15, 23, 42, 0.6); }
+    ::-webkit-scrollbar-thumb { background: rgba(56, 189, 248, 0.35); border-radius: 999px; }
+  </style>
+</head>
+<body class="flex flex-col min-h-screen bg-[#050a14] text-slate-100 select-none">
+
+  <!-- Toast Banner -->
+  <div id="toastContainer" class="fixed bottom-5 left-1/2 -translate-x-1/2 z-[70] flex flex-col gap-2 pointer-events-none w-11/12 max-w-sm"></div>
+
+  <!-- ==================== TOP BAR ==================== -->
+  <header class="shrink-0 z-30 glass border-b border-slate-800/90 px-3 sm:px-5 py-2.5">
+    <div class="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2.5">
+      <!-- Brand -->
+      <div class="flex items-center gap-2.5">
+        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-sky-400 via-cyan-500 to-emerald-400 p-[2px] shrink-0">
+          <div class="w-full h-full bg-[#060d18] rounded-[10px] flex items-center justify-center">
+            <svg class="w-5 h-5 text-sky-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
+              <circle cx="12" cy="12" r="9"></circle>
+              <path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"></path>
+            </svg>
+          </div>
+        </div>
+        <div class="leading-none">
+          <div class="text-lg sm:text-xl font-black tracking-wider text-white">
+            GLOBE <span class="text-sky-400">DROP</span>
+          </div>
+          <div id="dateKeyBadge" class="text-[10px] font-mono font-bold text-slate-400 uppercase tracking-wider mt-0.5">
+            DAILY • LOADING...
+          </div>
+        </div>
+      </div>
+
+      <!-- Mode Switcher & Actions -->
+      <div class="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+        <!-- Modes -->
+        <div class="flex bg-slate-900/90 border border-slate-700 rounded-xl p-0.5">
+          <button id="modeDailyBtn" onclick="switchMode('daily')" class="px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] font-extrabold uppercase tracking-wider bg-sky-500 text-slate-950 transition">
+            Daily 5
+          </button>
+          <button id="modeTriBtn" onclick="switchMode('triangulation')" class="px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] font-extrabold uppercase tracking-wider text-slate-400 hover:text-white transition">
+            Triangulate
+          </button>
+          <button id="modePracticeBtn" onclick="switchMode('practice')" class="px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] font-extrabold uppercase tracking-wider text-slate-400 hover:text-white transition">
+            Practice
+          </button>
+        </div>
+
+        <!-- Hard Mode -->
+        <button id="hardModeBtn" onclick="toggleHardMode()" class="btn-press px-2.5 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-slate-300 flex items-center gap-1.5 transition" title="Hide target name/country for +15% score bonus">
+          <span id="hardDot" class="w-2 h-2 rounded-full bg-slate-500"></span>
+          <span>Hard</span>
+        </button>
+
+        <!-- Passport -->
+        <button onclick="openPassportModal()" class="btn-press px-2.5 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-[11px] font-extrabold uppercase tracking-wider flex items-center gap-1.5 transition">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="12" cy="11" r="3"/><path d="M7 18h10"/></svg>
+          <span class="hidden sm:inline">Passport</span>
+        </button>
+
+        <!-- Leaderboard -->
+        <button onclick="openLeaderboardModal()" class="btn-press px-2.5 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-[11px] font-extrabold uppercase tracking-wider flex items-center gap-1.5 transition">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6M18 9h1.5a2.5 2.5 0 0 0 0-5H18M4 22h16M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>
+          <span class="hidden sm:inline">Ranks</span>
+        </button>
+
+        <!-- Mute Toggle -->
+        <button id="muteBtn" onclick="toggleMute()" class="btn-press p-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-200 transition" title="Toggle Audio">
+          <svg id="soundOnIcon" class="w-4 h-4 text-sky-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+          </svg>
+          <svg id="soundOffIcon" class="w-4 h-4 text-slate-500 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <line x1="23" y1="9" x2="17" y2="15"></line>
+            <line x1="17" y1="9" x2="23" y2="15"></line>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- ==================== MAIN WORKSPACE ==================== -->
+  <main class="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-5 py-3 sm:py-4 flex flex-col gap-3">
+
+    <!-- Compact Target / Intel Banner -->
+    <section class="glass border border-slate-800/90 rounded-2xl p-3.5 sm:p-4 flex flex-col gap-2.5 shadow-xl">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+          <span id="roundPill" class="px-2.5 py-0.5 rounded-full bg-sky-500/20 border border-sky-500/40 text-sky-300 text-[11px] font-mono font-extrabold uppercase">
+            Round 1 / 5
+          </span>
+          <span id="themeDayBadge" class="px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[11px] font-bold uppercase">
+            Theme
+          </span>
+          <span id="regionBadge" class="px-2.5 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300 text-[11px] font-bold uppercase">
+            Region
+          </span>
+          <span id="hardBonusBadge" class="hidden px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-extrabold uppercase">
+            +15% Hard Bonus
+          </span>
+        </div>
+
+        <div class="flex items-center gap-2.5">
+          <button id="ringToggleBtn" onclick="toggleTriRings()" class="hidden btn-press px-2.5 py-0.5 rounded-full bg-violet-500/20 hover:bg-violet-500/30 border border-violet-500/40 text-violet-300 text-[10px] font-extrabold uppercase transition">
+            Rings: OFF
+          </button>
+          <div class="text-[11px] font-mono text-slate-400">
+            Resets in <span id="midnightCountdown" class="text-amber-400 font-bold">00:00:00</span>
+          </div>
+          <div class="text-xs font-mono font-extrabold text-white bg-slate-900/90 border border-slate-700 px-2.5 py-0.5 rounded-lg">
+            SCORE: <span id="totalScoreDisplay" class="text-sky-400">0</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+        <div class="min-w-0">
+          <h1 id="targetName" class="text-xl sm:text-3xl font-black text-white tracking-tight truncate">
+            Loading Target...
+          </h1>
+          <p id="targetCountry" class="text-xs sm:text-sm font-bold text-sky-400"></p>
+        </div>
+        <div id="roundResultBanner" class="hidden px-3 py-1.5 rounded-xl bg-slate-900/90 border border-slate-700 text-xs sm:text-sm font-mono font-extrabold shrink-0"></div>
+      </div>
+
+      <!-- Standard / Hard Clue -->
+      <p id="targetClue" class="text-xs sm:text-sm text-slate-300 bg-slate-900/75 border border-slate-800 rounded-xl px-3 py-2"></p>
+
+      <!-- Triangulation 3 Anchor Clues -->
+      <div id="triCluesBox" class="hidden grid grid-cols-1 sm:grid-cols-3 gap-2"></div>
+    </section>
+
+    <!-- Interactive World Map Stage -->
+    <section class="relative w-full rounded-2xl overflow-hidden bg-[#060d18] border border-sky-500/35 shadow-[0_0_40px_rgba(6,13,24,0.85)]" style="height: clamp(320px, 56vh, 560px);">
+      <svg id="worldSvg" viewBox="0 0 1000 500" class="w-full h-full block cursor-crosshair touch-none">
+        <defs>
+          <radialGradient id="oceanGlow" cx="50%" cy="50%" r="70%">
+            <stop offset="0%" stop-color="#0a1628" />
+            <stop offset="100%" stop-color="#040911" />
+          </radialGradient>
+        </defs>
+        <g id="mapViewport">
+          <rect x="0" y="0" width="1000" height="500" fill="url(#oceanGlow)" />
+          <!-- Subtle Latitude / Longitude Graticule -->
+          <g id="graticuleLayer" stroke="rgba(56,189,248,0.08)" stroke-width="0.5" fill="none"></g>
+          <!-- Countries & Borders -->
+          <g id="countriesLayer"></g>
+          <g id="bordersLayer"></g>
+          <!-- Pins, Arcs & Triangulation Anchors -->
+          <g id="mapOverlay"></g>
+        </g>
+      </svg>
+
+      <!-- Bottom-left Live Lat/Lon Readout & Map Quality -->
+      <div class="pointer-events-none absolute bottom-3 left-3 flex flex-col gap-1 z-10">
+        <div id="mapQualityBadge" class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-slate-950/85 border border-slate-700/80 text-[10px] font-mono font-bold text-slate-400 w-fit">
+          ● Loading Borders...
+        </div>
+        <div id="coordReadout" class="px-2.5 py-1 rounded-lg bg-slate-950/85 border border-sky-500/35 text-[11px] font-mono font-bold text-sky-300 tabular-nums">
+          LAT --.--° | LON ---.--°
+        </div>
+      </div>
+
+      <!-- Bottom-right Zoom Controls -->
+      <div class="absolute bottom-3 right-3 flex flex-col gap-1.5 z-10">
+        <button onclick="zoomMap(1.45)" class="btn-press w-8 h-8 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-600 text-white font-bold text-sm flex items-center justify-center" title="Zoom In">+</button>
+        <button onclick="zoomMap(1 / 1.45)" class="btn-press w-8 h-8 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-600 text-white font-bold text-sm flex items-center justify-center" title="Zoom Out">−</button>
+        <button onclick="resetMapView()" class="btn-press w-8 h-8 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-600 text-sky-300 font-bold text-xs flex items-center justify-center" title="Reset View">⟲</button>
+      </div>
+    </section>
+
+    <!-- Action Bar -->
+    <section class="flex flex-wrap items-center justify-between gap-2.5">
+      <div id="dailyStatusText" class="text-xs text-slate-400 font-medium">
+        Click or tap anywhere on the map to drop your pin.
+      </div>
+      <div class="flex items-center gap-2 ml-auto">
+        <button id="lockGuessBtn" onclick="lockInGuess()" disabled class="btn-press px-6 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed text-slate-950 font-extrabold text-sm uppercase tracking-wider shadow-[0_0_20px_rgba(56,189,248,0.28)] transition">
+          LOCK IN
+        </button>
+        <button id="nextRoundBtn" onclick="nextRound()" class="hidden btn-press px-6 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm uppercase tracking-wider transition">
+          Next Round →
+        </button>
+      </div>
+    </section>
+
+    <!-- Round Log Strip -->
+    <section id="roundLogStrip" class="grid grid-cols-5 gap-2">
+      <!-- Populated dynamically -->
+    </section>
+  </main>
+
+  <!-- ==================== END-OF-GAME SUMMARY MODAL ==================== -->
+  <div id="summaryModal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="glass border border-sky-500/40 rounded-2xl max-w-md w-full p-6 animate-pop shadow-2xl">
+      <div class="text-center mb-4">
+        <div id="summaryBadge" class="inline-block px-3 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[11px] font-extrabold uppercase tracking-wider mb-1">
+          Daily Complete
+        </div>
+        <h2 id="summaryTitle" class="text-4xl font-black font-mono text-white">0 / 5,000</h2>
+      </div>
+
+      <!-- Wordle-style Shareable Result Grid -->
+      <pre id="emojiGridPreview" class="bg-slate-950/90 border border-slate-800 rounded-xl p-3.5 text-xs font-mono text-slate-200 whitespace-pre-wrap leading-relaxed mb-4"></pre>
+
+      <!-- Leaderboard Submission (Daily Mode Only) -->
+      <div id="leaderboardSubmitBox" class="mb-4 bg-slate-900/80 border border-slate-700 rounded-xl p-3">
+        <div class="text-[11px] font-bold uppercase tracking-wider text-amber-300 mb-2">Post to Today's Daily Leaderboard</div>
+        <div class="flex gap-2">
+          <input id="callsignInput" type="text" maxlength="16" placeholder="Your Callsign" class="flex-1 min-w-0 px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white text-sm font-bold focus:outline-none focus:border-sky-400" />
+          <button id="submitScoreBtn" onclick="submitDailyScore()" class="btn-press px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs uppercase tracking-wider transition">
+            Post
+          </button>
+        </div>
+      </div>
+
+      <div class="flex gap-2">
+        <button id="copyResultBtn" onclick="copyShareGrid()" class="flex-1 btn-press py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold text-xs uppercase tracking-wider transition">
+          Copy Result
+        </button>
+        <button onclick="openLeaderboardModal(); closeSummaryModal();" class="flex-1 btn-press py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white font-bold text-xs uppercase transition">
+          Leaderboard
+        </button>
+        <button onclick="switchMode('practice'); closeSummaryModal();" class="btn-press px-3 py-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 font-bold text-xs uppercase transition">
+          Practice
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== PERSONAL 'BLACK BOX' PASSPORT MODAL ==================== -->
+  <div id="passportModal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4" onclick="closePassportModal()">
+    <div class="glass border border-emerald-500/40 rounded-2xl max-w-2xl w-full p-5 sm:p-6 animate-pop shadow-2xl max-h-[90vh] overflow-y-auto" onclick="event.stopPropagation()">
+      <div class="flex items-center justify-between mb-4">
+        <div>
+          <h3 class="text-2xl font-black text-white">BLACK BOX <span class="text-emerald-400">PASSPORT</span></h3>
+          <p class="text-xs font-mono text-slate-400 mt-0.5">Nail any location under <span class="text-emerald-400 font-bold">250 km</span> to stamp it forever</p>
+        </div>
+        <button onclick="closePassportModal()" class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300">✕</button>
+      </div>
+
+      <!-- Passport Stats -->
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mb-4">
+        <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3 text-center">
+          <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Total Stamps</div>
+          <div id="ppStamps" class="font-mono text-2xl font-black text-emerald-400">0</div>
+        </div>
+        <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3 text-center">
+          <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Regions</div>
+          <div id="ppRegions" class="font-mono text-2xl font-black text-sky-400">0 / 6</div>
+        </div>
+        <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3 text-center">
+          <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Best Shot</div>
+          <div id="ppBestShot" class="font-mono text-2xl font-black text-amber-400">—</div>
+        </div>
+        <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3 text-center">
+          <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Daily Streak</div>
+          <div id="ppStreak" class="font-mono text-2xl font-black text-white">0d</div>
+        </div>
+      </div>
+
+      <!-- Mini World Map -->
+      <div class="rounded-xl overflow-hidden bg-[#060d18] border border-emerald-500/30 mb-4 aspect-[2/1]">
+        <svg id="passportSvg" viewBox="0 0 1000 500" class="w-full h-full block">
+          <rect x="0" y="0" width="1000" height="500" fill="#050b16" />
+          <g id="passportCountries"></g>
+          <g id="passportBeacons"></g>
+        </svg>
+      </div>
+
+      <!-- Stamped Locations Grid -->
+      <div id="passportStampList" class="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto pr-1"></div>
+    </div>
+  </div>
+
+  <!-- ==================== ONLINE DAILY LEADERBOARD MODAL ==================== -->
+  <div id="leaderboardModal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4" onclick="closeLeaderboardModal()">
+    <div class="glass border border-amber-500/40 rounded-2xl max-w-md w-full p-5 sm:p-6 animate-pop shadow-2xl max-h-[88vh] flex flex-col" onclick="event.stopPropagation()">
+      <div class="flex items-center justify-between mb-3">
+        <div>
+          <h3 class="text-2xl font-black text-white">DAILY <span class="text-amber-400">LEADERBOARD</span></h3>
+          <div class="text-xs font-mono text-slate-400 flex items-center gap-2 mt-0.5">
+            <span id="lbDateKey">YYYY-MM-DD</span>
+            <span>•</span>
+            <span id="lbBackendBadge" class="text-emerald-400">Live Sync</span>
+          </div>
+        </div>
+        <button onclick="closeLeaderboardModal()" class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300">✕</button>
+      </div>
+
+      <div id="leaderboardList" class="space-y-2 overflow-y-auto flex-1 pr-1 min-h-[180px]"></div>
+    </div>
+  </div>
+
+  <!-- ==================== APPLICATION SCRIPT ==================== -->
+  <script type="module">
+    /*****************************************************************
+     * 1. RICH LOCATION DATASET (70+ Real Locations across all 7 Themes)
+     *****************************************************************/
+    const LOCATIONS = [
+      // MONDAY: Stadiums & Arenas (11)
+      { name: "Camp Nou, Barcelona", country: "Spain", region: "Europe", lat: 41.3809, lon: 2.1228, theme: "stadiums", clue: "Massive football cathedral in Catalonia and Europe's largest stadium." },
+      { name: "Wembley Stadium, London", country: "United Kingdom", region: "Europe", lat: 51.5560, lon: -0.2795, theme: "stadiums", clue: "Home of English football crowned by a towering 133-meter steel arch." },
+      { name: "Maracanã Stadium, Rio", country: "Brazil", region: "South America", lat: -22.9121, lon: -43.2302, theme: "stadiums", clue: "Legendary arena that hosted two World Cup finals in Rio de Janeiro." },
+      { name: "Melbourne Cricket Ground", country: "Australia", region: "Oceania", lat: -37.8199, lon: 144.9834, theme: "stadiums", clue: "Iconic 100,000-seat sports bowl affectionately known as 'The G'." },
+      { name: "Lambeau Field, Green Bay", country: "United States", region: "North America", lat: 44.5013, lon: -88.0622, theme: "stadiums", clue: "Historic NFL venue famously nicknamed 'The Frozen Tundra'." },
+      { name: "Santiago Bernabéu, Madrid", country: "Spain", region: "Europe", lat: 40.4531, lon: -3.6883, theme: "stadiums", clue: "Renovated retractable-roof football palace in the heart of Madrid." },
+      { name: "Allianz Arena, Munich", country: "Germany", region: "Europe", lat: 48.2188, lon: 11.6247, theme: "stadiums", clue: "Futuristic stadium wrapped in glowing color-changing inflatable panels." },
+      { name: "Azteca Stadium, Mexico City", country: "Mexico", region: "North America", lat: 19.3029, lon: -99.1505, theme: "stadiums", clue: "High-altitude football fortress hosting three World Cup opening matches." },
+      { name: "Fenway Park, Boston", country: "United States", region: "North America", lat: 42.3467, lon: -71.0972, theme: "stadiums", clue: "Oldest active MLB ballpark, famed for its towering 'Green Monster' wall." },
+      { name: "San Siro, Milan", country: "Italy", region: "Europe", lat: 45.4781, lon: 9.1240, theme: "stadiums", clue: "Shared home of AC Milan and Inter with iconic spiral concrete towers." },
+      { name: "Madison Square Garden, NYC", country: "United States", region: "North America", lat: 40.7505, lon: -73.9934, theme: "stadiums", clue: "'The World's Most Famous Arena' sitting directly atop Penn Station." },
+
+      // TUESDAY: Extreme Geography (11)
+      { name: "Dead Sea", country: "Jordan / Israel", region: "Asia", lat: 31.5590, lon: 35.4732, theme: "extreme", clue: "Hypersaline lake sitting at the lowest land elevation on Earth (-430m)." },
+      { name: "Oymyakon", country: "Russia", region: "Asia", lat: 63.4641, lon: 142.7737, theme: "extreme", clue: "Remote Siberian village famous as the coldest permanently inhabited place." },
+      { name: "Mount Everest Base Camp", country: "Nepal", region: "Asia", lat: 28.0026, lon: 86.8528, theme: "extreme", clue: "High-altitude staging ground beneath the world's tallest peak in the Himalayas." },
+      { name: "Atacama Desert", country: "Chile", region: "South America", lat: -24.5000, lon: -69.2500, theme: "extreme", clue: "The driest non-polar desert on Earth, wedged between the Andes and Pacific." },
+      { name: "Death Valley", country: "United States", region: "North America", lat: 36.5054, lon: -117.0794, theme: "extreme", clue: "Scorching California basin holding the record for hottest air temperature." },
+      { name: "Lake Baikal", country: "Russia", region: "Asia", lat: 53.5587, lon: 108.1650, theme: "extreme", clue: "The deepest and oldest freshwater lake on Earth, holding 20% of unfrozen water." },
+      { name: "Point Nemo", country: "South Pacific Ocean", region: "Oceania", lat: -48.8767, lon: -123.3933, theme: "extreme", clue: "Oceanic pole of inaccessibility, farthest from any land on the planet." },
+      { name: "Danakil Depression", country: "Ethiopia", region: "Africa", lat: 14.2417, lon: 40.3000, theme: "extreme", clue: "Otherworldly volcanic plain with neon acid pools and extreme heat." },
+      { name: "Victoria Falls", country: "Zambia / Zimbabwe", region: "Africa", lat: -17.9243, lon: 25.8572, theme: "extreme", clue: "Massive Zambezi River curtain locally named 'The Smoke That Thunders'." },
+      { name: "Svalbard (Longyearbyen)", country: "Norway", region: "Europe", lat: 78.2232, lon: 15.6267, theme: "extreme", clue: "Arctic archipelago town home to the Global Seed Vault and polar bears." },
+      { name: "Angel Falls", country: "Venezuela", region: "South America", lat: 5.9701, lon: -62.5362, theme: "extreme", clue: "World's highest uninterrupted waterfall plunging off Auyán-tepui." },
+
+      // WEDNESDAY: Capitals Only (12)
+      { name: "Ottawa", country: "Canada", region: "North America", lat: 45.4215, lon: -75.6972, theme: "capitals", clue: "Capital city on the Ontario-Quebec border known for the Rideau Canal." },
+      { name: "Canberra", country: "Australia", region: "Oceania", lat: -35.2809, lon: 149.1300, theme: "capitals", clue: "Purpose-built inland capital situated between Sydney and Melbourne." },
+      { name: "Brasília", country: "Brazil", region: "South America", lat: -15.7975, lon: -47.8919, theme: "capitals", clue: "Planned modernist capital shaped like an airplane from above." },
+      { name: "La Paz", country: "Bolivia", region: "South America", lat: -16.4897, lon: -68.1193, theme: "capitals", clue: "High-altitude Andean seat of government sitting over 3,600m above sea level." },
+      { name: "Reykjavik", country: "Iceland", region: "Europe", lat: 64.1466, lon: -21.9426, theme: "capitals", clue: "World's northernmost capital of a sovereign state, powered by geothermal heat." },
+      { name: "Wellington", country: "New Zealand", region: "Oceania", lat: -41.2866, lon: 174.7756, theme: "capitals", clue: "Windy southern harbor city known as the world's southernmost capital." },
+      { name: "Ankara", country: "Turkey", region: "Asia", lat: 39.9334, lon: 32.8597, theme: "capitals", clue: "Central Anatolian capital—often confused with the much larger Istanbul." },
+      { name: "Pretoria", country: "South Africa", region: "Africa", lat: -25.7479, lon: 28.2293, theme: "capitals", clue: "One of South Africa's three capitals, lined with purple jacaranda trees." },
+      { name: "Astana", country: "Kazakhstan", region: "Asia", lat: 51.1694, lon: 71.4491, theme: "capitals", clue: "Futuristic steppe capital of the world's largest landlocked country." },
+      { name: "Ulaanbaatar", country: "Mongolia", region: "Asia", lat: 47.8864, lon: 106.9057, theme: "capitals", clue: "Coldest national capital on Earth on average, set in the Tuul River valley." },
+      { name: "Rabat", country: "Morocco", region: "Africa", lat: 34.0209, lon: -6.8416, theme: "capitals", clue: "Coastal Atlantic capital of Morocco—smaller than Casablanca." },
+      { name: "Bern", country: "Switzerland", region: "Europe", lat: 46.9480, lon: 7.4474, theme: "capitals", clue: "Medieval Alpine de facto capital wrapped in a bend of the Aare River." },
+
+      // THURSDAY: World Wonders (11)
+      { name: "Eiffel Tower, Paris", country: "France", region: "Europe", lat: 48.8584, lon: 2.2945, theme: "wonders", clue: "Iconic wrought-iron lattice tower built for the 1889 World's Fair." },
+      { name: "Great Pyramid of Giza", country: "Egypt", region: "Africa", lat: 29.9792, lon: 31.1342, theme: "wonders", clue: "Oldest and only surviving Wonder of the Ancient World near Cairo." },
+      { name: "Machu Picchu", country: "Peru", region: "South America", lat: -13.1631, lon: -72.5450, theme: "wonders", clue: "15th-century Inca citadel perched high on an Andean mountain ridge." },
+      { name: "Taj Mahal, Agra", country: "India", region: "Asia", lat: 27.1751, lon: 78.0421, theme: "wonders", clue: "Symmetrical white marble mausoleum on the south bank of the Yamuna River." },
+      { name: "Colosseum, Rome", country: "Italy", region: "Europe", lat: 41.8902, lon: 12.4922, theme: "wonders", clue: "Massive ancient oval amphitheater that hosted Roman gladiator contests." },
+      { name: "Petra", country: "Jordan", region: "Asia", lat: 30.3285, lon: 35.4444, theme: "wonders", clue: "Ancient 'Rose City' carved directly into sandstone canyon cliffs." },
+      { name: "Chichén Itzá", country: "Mexico", region: "North America", lat: 20.6843, lon: -88.5678, theme: "wonders", clue: "Stepped Mayan pyramid city on the Yucatán Peninsula." },
+      { name: "Christ the Redeemer", country: "Brazil", region: "South America", lat: -22.9519, lon: -43.2105, theme: "wonders", clue: "Art Deco statue overlooking Rio de Janeiro from Mount Corcovado." },
+      { name: "Angkor Wat", country: "Cambodia", region: "Asia", lat: 13.4125, lon: 103.8670, theme: "wonders", clue: "World's largest religious monument, surrounded by a vast jungle moat." },
+      { name: "Sydney Opera House", country: "Australia", region: "Oceania", lat: -33.8568, lon: 151.2153, theme: "wonders", clue: "Sail-shaped performing arts masterpiece glowing on Sydney Harbour." },
+      { name: "Uluru (Ayers Rock)", country: "Australia", region: "Oceania", lat: -25.3444, lon: 131.0369, theme: "wonders", clue: "Massive sacred sandstone monolith rising from the red Outback." },
+
+      // FRIDAY: Throwback History (10)
+      { name: "Pompeii", country: "Italy", region: "Europe", lat: 40.7462, lon: 14.4989, theme: "throwback", clue: "Ancient Roman city preserved beneath ash from Mount Vesuvius in 79 AD." },
+      { name: "Carthage", country: "Tunisia", region: "Africa", lat: 36.8528, lon: 10.3233, theme: "throwback", clue: "Ancient Phoenician naval superpower along the Gulf of Tunis." },
+      { name: "Kyoto", country: "Japan", region: "Asia", lat: 35.0116, lon: 135.7681, theme: "throwback", clue: "Japan's imperial capital for over a millennium, famed for wooden shrines." },
+      { name: "Athens Acropolis", country: "Greece", region: "Europe", lat: 37.9715, lon: 23.7257, theme: "throwback", clue: "Ancient hilltop citadel crowned by the Parthenon temple." },
+      { name: "Stonehenge", country: "United Kingdom", region: "Europe", lat: 51.1789, lon: -1.8262, theme: "throwback", clue: "Prehistoric ring of standing stones on England's Salisbury Plain." },
+      { name: "Persepolis", country: "Iran", region: "Asia", lat: 29.9352, lon: 52.8914, theme: "throwback", clue: "Ceremonial capital of the ancient Achaemenid Persian Empire." },
+      { name: "Tikal", country: "Guatemala", region: "North America", lat: 17.2220, lon: -89.6237, theme: "throwback", clue: "Towering ancient Maya temple pyramids rising above rainforest canopy." },
+      { name: "Great Zimbabwe", country: "Zimbabwe", region: "Africa", lat: -20.2674, lon: 30.9338, theme: "throwback", clue: "Medieval dry-stone royal palace ruins in southeastern Africa." },
+      { name: "Teotihuacán", country: "Mexico", region: "North America", lat: 19.6925, lon: -98.8438, theme: "throwback", clue: "Pre-Aztec metropolis home to the towering Pyramids of the Sun and Moon." },
+      { name: "Constantinople (Hagia Sophia)", country: "Turkey", region: "Europe", lat: 41.0086, lon: 28.9802, theme: "throwback", clue: "Monumental domed landmark spanning Byzantine and Ottoman empires." },
+
+      // SATURDAY: Coasts & Islands (10)
+      { name: "Santorini", country: "Greece", region: "Europe", lat: 36.3932, lon: 25.4615, theme: "coasts", clue: "Volcanic Aegean island famous for whitewashed cliffside caldera towns." },
+      { name: "Bora Bora", country: "French Polynesia", region: "Oceania", lat: -16.5004, lon: -151.7415, theme: "coasts", clue: "South Pacific turquoise lagoon island ringed by coral reefs." },
+      { name: "Milford Sound", country: "New Zealand", region: "Oceania", lat: -44.6414, lon: 167.8974, theme: "coasts", clue: "Dramatic South Island fjord carved by glaciers below Mitre Peak." },
+      { name: "Galápagos Islands", country: "Ecuador", region: "South America", lat: -0.9538, lon: -90.9656, theme: "coasts", clue: "Volcanic Pacific archipelago that inspired Darwin's theory of evolution." },
+      { name: "Easter Island (Rapa Nui)", country: "Chile", region: "Oceania", lat: -27.1127, lon: -109.3497, theme: "coasts", clue: "Remote Polynesian island famed for hundreds of giant stone Moai statues." },
+      { name: "Maldives (Malé)", country: "Maldives", region: "Asia", lat: 4.1755, lon: 73.5093, theme: "coasts", clue: "Lowest-lying nation on Earth made of 26 ring-shaped Indian Ocean atolls." },
+      { name: "Cape of Good Hope", country: "South Africa", region: "Africa", lat: -34.3568, lon: 18.4740, theme: "coasts", clue: "Dramatic rocky headland near the meeting of Atlantic and Indian currents." },
+      { name: "Ha Long Bay", country: "Vietnam", region: "Asia", lat: 20.9101, lon: 107.1839, theme: "coasts", clue: "Emerald waters dotted with over 1,600 towering limestone karst islands." },
+      { name: "Amalfi Coast", country: "Italy", region: "Europe", lat: 40.6340, lon: 14.6027, theme: "coasts", clue: "Steep, colorful Mediterranean cliffs south of Naples." },
+      { name: "Reynisfjara Black Beach", country: "Iceland", region: "Europe", lat: 63.4048, lon: -19.0450, theme: "coasts", clue: "Dramatic North Atlantic volcanic sand beach with hexagonal basalt columns." }
+    ];
+
+    const ANCHOR_CITIES = [
+      { name: "Tokyo", lat: 35.6762, lon: 139.6503 },
+      { name: "Cairo", lat: 30.0444, lon: 31.2357 },
+      { name: "Denver", lat: 39.7392, lon: -104.9903 },
+      { name: "Madrid", lat: 40.4168, lon: -3.7038 },
+      { name: "Sydney", lat: -33.8688, lon: 151.2093 },
+      { name: "Rio", lat: -22.9068, lon: -43.1729 },
+      { name: "London", lat: 51.5072, lon: -0.1276 },
+      { name: "Nairobi", lat: -1.2921, lon: 36.8219 },
+      { name: "Mumbai", lat: 19.0760, lon: 72.8777 },
+      { name: "New York", lat: 40.7128, lon: -74.0060 }
+    ];
+
+    const WEEK_THEMES = [
+      { key: "mix", label: "Global Mix" },
+      { key: "stadiums", label: "Stadiums & Arenas" },
+      { key: "extreme", label: "Extreme Geography" },
+      { key: "capitals", label: "Capitals Only" },
+      { key: "wonders", label: "World Wonders" },
+      { key: "throwback", label: "Throwback History" },
+      { key: "coasts", label: "Coasts & Islands" }
+    ];
+
+    const NOW = new Date();
+    const TODAY_KEY = `${NOW.getFullYear()}-${String(NOW.getMonth() + 1).padStart(2, '0')}-${String(NOW.getDate()).padStart(2, '0')}`;
+    const TODAY_THEME = WEEK_THEMES[NOW.getDay()];
+
+    document.getElementById('dateKeyBadge').textContent = `DAILY • ${TODAY_KEY}`;
+    document.getElementById('themeDayBadge').textContent = TODAY_THEME.label;
+    document.getElementById('lbDateKey').textContent = TODAY_KEY;
+
+    /*****************************************************************
+     * 2. PROCEDURAL WEB AUDIO API SOUND ENGINE
+     *****************************************************************/
+    let audioCtx = null;
+    let isMuted = false;
+
+    function ensureAudio() {
+      if (isMuted) return null;
+      if (!audioCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) audioCtx = new AC();
+      }
+      if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+      return audioCtx;
+    }
+
+    function playTone(freq, dur = 0.1, type = 'sine', vol = 0.1, delay = 0) {
+      const ctx = ensureAudio();
+      if (!ctx) return;
+      const t = ctx.currentTime + delay;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(vol, t + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + dur + 0.02);
+    }
+
+    const sfx = {
+      click: () => playTone(520, 0.05, 'triangle', 0.06),
+      pin: () => { playTone(380, 0.06, 'sine', 0.09); playTone(640, 0.09, 'sine', 0.07, 0.03); },
+      lock: () => { playTone(260, 0.08, 'triangle', 0.11); playTone(520, 0.14, 'sine', 0.09, 0.05); },
+      bullseye: () => {
+        playTone(587.33, 0.12, 'triangle', 0.11, 0);
+        playTone(880, 0.16, 'triangle', 0.11, 0.07);
+        playTone(1174.66, 0.25, 'sine', 0.12, 0.14);
+      },
+      miss: () => playTone(185, 0.22, 'sawtooth', 0.07),
+      fanfare: () => [523, 659, 784, 1046].forEach((f, i) => playTone(f, 0.22, 'triangle', 0.11, i * 0.08))
+    };
+
+    window.toggleMute = function() {
+      isMuted = !isMuted;
+      document.getElementById('soundOnIcon').classList.toggle('hidden', isMuted);
+      document.getElementById('soundOffIcon').classList.toggle('hidden', isMuted);
+      if (!isMuted) sfx.click();
+    };
+
+    function showToast(msg, color = 'sky') {
+      const container = document.getElementById('toastContainer');
+      const styles = {
+        emerald: 'bg-emerald-950/95 border-emerald-500/60 text-emerald-200',
+        amber: 'bg-amber-950/95 border-amber-500/60 text-amber-200',
+        sky: 'bg-sky-950/95 border-sky-500/60 text-sky-200',
+        red: 'bg-red-950/95 border-red-500/60 text-red-200'
+      };
+      const div = document.createElement('div');
+      div.className = `px-4 py-2 rounded-xl border text-center text-xs font-bold shadow-lg animate-pop ${styles[color] || styles.sky}`;
+      div.textContent = msg;
+      container.appendChild(div);
+      setTimeout(() => { div.style.opacity = '0'; setTimeout(() => div.remove(), 220); }, 2500);
+    }
+
+    function escapeHtml(str) {
+      return String(str).replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
+    }
+
+    /*****************************************************************
+     * 3. MATH & DETERMINISTIC DAILY SEED
+     *****************************************************************/
+    function latLonToSvg(lat, lon) {
+      return {
+        x: ((lon + 180) / 360) * 1000,
+        y: ((90 - lat) / 180) * 500
+      };
+    }
+
+    function svgToLatLon(x, y) {
+      return {
+        lat: Math.max(-85, Math.min(85, 90 - (y / 500) * 180)),
+        lon: Math.max(-180, Math.min(180, (x / 1000) * 360 - 180))
+      };
+    }
+
+    function haversineKm(lat1, lon1, lat2, lon2) {
+      const R = 6371;
+      const toRad = d => (d * Math.PI) / 180;
+      const dLat = toRad(lat2 - lat1);
+      const dLon = toRad(lon2 - lon1);
+      const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function scoreFromDistance(distKm, isHard) {
+      const raw = Math.round(1000 * Math.exp(-distKm / 1850));
+      const base = Math.max(0, Math.min(1000, raw));
+      return isHard ? Math.min(1000, Math.round(base * 1.15)) : base;
+    }
+
+    function createSeededRng(seedStr) {
+      let h = 1779033703 ^ seedStr.length;
+      for (let i = 0; i < seedStr.length; i++) {
+        h = Math.imul(h ^ seedStr.charCodeAt(i), 3432918353);
+        h = (h << 13) | (h >>> 19);
+      }
+      return function() {
+        h = Math.imul(h ^ (h >>> 16), 2246822507);
+        h = Math.imul(h ^ (h >>> 13), 3266489909);
+        return ((h ^= h >>> 16) >>> 0) / 4294967296;
+      };
+    }
+
+    function getDailyFiveLocations() {
+      const rng = createSeededRng(`GLOBE_DROP_${TODAY_KEY}`);
+      const pool = TODAY_THEME.key === 'mix'
+        ? [...LOCATIONS]
+        : LOCATIONS.filter(l => l.theme === TODAY_THEME.key);
+      const source = pool.length >= 5 ? pool : [...LOCATIONS];
+      const picks = [];
+      for (let i = 0; i < 5; i++) {
+        const idx = Math.floor(rng() * source.length);
+        picks.push(source.splice(idx, 1)[0]);
+      }
+      return picks;
+    }
+
+    /*****************************************************************
+     * 4. HIGH-DEFINITION WORLD MAP (d3-geo + TopoJSON + Fallback)
+     *****************************************************************/
+    const worldSvg = document.getElementById('worldSvg');
+    const mapViewport = document.getElementById('mapViewport');
+    const mapOverlay = document.getElementById('mapOverlay');
+    const mapQualityBadge = document.getElementById('mapQualityBadge');
+
+    function drawGraticule() {
+      const g = document.getElementById('graticuleLayer');
+      let html = '';
+      for (let x = 100; x < 1000; x += 100) html += `<line x1="${x}" y1="0" x2="${x}" y2="500"/>`;
+      for (let y = 50; y < 500; y += 50) html += `<line x1="0" y1="${y}" x2="1000" y2="${y}"/>`;
+      html += `<line x1="0" y1="250" x2="1000" y2="250" stroke="rgba(56,189,248,0.22)" stroke-dasharray="4 4"/>`;
+      g.innerHTML = html;
+    }
+
+    function renderFallbackContinents() {
+      const fallbackPaths = [
+        "M70,80 L280,75 L310,150 L250,235 L180,220 L130,175 Z", // North America
+        "M245,255 L345,275 L360,360 L300,455 L260,380 Z",       // South America
+        "M450,80 L570,70 L590,145 L465,160 Z",                  // Europe
+        "M455,175 L585,170 L615,295 L535,405 L475,305 Z",       // Africa
+        "M585,70 L895,85 L915,215 L775,260 L640,225 L590,150 Z",// Asia
+        "M780,325 L905,330 L920,415 L790,410 Z"                 // Australia
+      ];
+      const layer = document.getElementById('countriesLayer');
+      const ppLayer = document.getElementById('passportCountries');
+      const markup = fallbackPaths.map(d => `<path d="${d}" class="country-path"></path>`).join('');
+      layer.innerHTML = markup;
+      ppLayer.innerHTML = markup;
+      mapQualityBadge.textContent = '● Offline Map';
+      mapQualityBadge.className = 'inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-slate-950/85 border border-amber-500/40 text-[10px] font-mono font-bold text-amber-300 w-fit';
+    }
+
+    async function loadWorldMap() {
+      drawGraticule();
+      try {
+        if (typeof d3 === 'undefined' || typeof topojson === 'undefined') {
+          throw new Error('D3/TopoJSON unavailable');
+        }
+        const res = await fetch('https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json');
+        if (!res.ok) throw new Error('Map fetch failed');
+        const world = await res.json();
+
+        const projection = d3.geoEquirectangular().scale(1000 / (2 * Math.PI)).translate([500, 250]);
+        const pathGen = d3.geoPath().projection(projection);
+
+        const countries = topojson.feature(world, world.objects.countries).features;
+        const borderMesh = topojson.mesh(world, world.objects.countries, (a, b) => a !== b);
+        const coastMesh = topojson.mesh(world, world.objects.countries, (a, b) => a === b);
+
+        // Main map
+        const cLayer = d3.select('#countriesLayer');
+        cLayer.selectAll('path').data(countries).enter().append('path').attr('d', pathGen).attr('class', 'country-path');
+
+        const bLayer = d3.select('#bordersLayer');
+        bLayer.append('path').datum(borderMesh).attr('d', pathGen).attr('class', 'country-borders-mesh');
+        bLayer.append('path').datum(coastMesh).attr('d', pathGen).attr('class', 'coastline-mesh');
+
+        // Passport mini-map mirror
+        const ppLayer = d3.select('#passportCountries');
+        ppLayer.selectAll('path').data(countries).enter().append('path').attr('d', pathGen).attr('class', 'country-path');
+        ppLayer.append('path').datum(borderMesh).attr('d', pathGen).attr('class', 'country-borders-mesh');
+
+        mapQualityBadge.textContent = '● HD Country Borders';
+        mapQualityBadge.className = 'inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-slate-950/85 border border-emerald-500/40 text-[10px] font-mono font-bold text-emerald-300 w-fit';
+        renderPassportBeacons();
+      } catch (err) {
+        renderFallbackContinents();
+      }
+    }
+
+    /*****************************************************************
+     * 5. SMOOTH PAN, ZOOM & CLICK-TO-DROP PIN
+     *****************************************************************/
+    let mapTransform = { k: 1, x: 0, y: 0 };
+    let isDragging = false;
+    let dragMoved = false;
+    let dragStart = { x: 0, y: 0 };
+
+    function applyMapTransform() {
+      // Keep zoomed map nicely bounded
+      const maxX = 0;
+      const minX = 1000 - 1000 * mapTransform.k;
+      const maxY = 0;
+      const minY = 500 - 500 * mapTransform.k;
+      mapTransform.x = Math.min(maxX, Math.max(minX, mapTransform.x));
+      mapTransform.y = Math.min(maxY, Math.max(minY, mapTransform.y));
+      mapViewport.setAttribute('transform', `translate(${mapTransform.x}, ${mapTransform.y}) scale(${mapTransform.k})`);
+    }
+
+    function clientToSvgWorld(clientX, clientY) {
+      const rect = worldSvg.getBoundingClientRect();
+      const sx = ((clientX - rect.left) / rect.width) * 1000;
+      const sy = ((clientY - rect.top) / rect.height) * 500;
+      return {
+        x: (sx - mapTransform.x) / mapTransform.k,
+        y: (sy - mapTransform.y) / mapTransform.k
+      };
+    }
+
+    window.zoomMap = function(factor, centerX = 500, centerY = 250) {
+      const oldK = mapTransform.k;
+      const newK = Math.max(1, Math.min(7, oldK * factor));
+      const worldX = (centerX - mapTransform.x) / oldK;
+      const worldY = (centerY - mapTransform.y) / oldK;
+      mapTransform.k = newK;
+      mapTransform.x = centerX - worldX * newK;
+      mapTransform.y = centerY - worldY * newK;
+      applyMapTransform();
+    };
+
+    window.resetMapView = function() {
+      mapTransform = { k: 1, x: 0, y: 0 };
+      applyMapTransform();
+    };
+
+    worldSvg.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const rect = worldSvg.getBoundingClientRect();
+      const cx = ((e.clientX - rect.left) / rect.width) * 1000;
+      const cy = ((e.clientY - rect.top) / rect.height) * 500;
+      zoomMap(e.deltaY < 0 ? 1.25 : 1 / 1.25, cx, cy);
+    }, { passive: false });
+
+    worldSvg.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      isDragging = true;
+      dragMoved = false;
+      dragStart = { x: e.clientX, y: e.clientY, tx: mapTransform.x, ty: mapTransform.y };
+      worldSvg.setPointerCapture(e.pointerId);
+    });
+
+    worldSvg.addEventListener('pointermove', (e) => {
+      const pt = clientToSvgWorld(e.clientX, e.clientY);
+      const ll = svgToLatLon(pt.x, pt.y);
+      document.getElementById('coordReadout').textContent =
+        `LAT ${ll.lat >= 0 ? '+' : ''}${ll.lat.toFixed(2)}° | LON ${ll.lon >= 0 ? '+' : ''}${ll.lon.toFixed(2)}°`;
+
+      if (!isDragging) return;
+      const dx = e.clientX - dragStart.x;
+      const dy = e.clientY - dragStart.y;
+      if (Math.hypot(dx, dy) > 4) dragMoved = true;
+      if (dragMoved) {
+        const rect = worldSvg.getBoundingClientRect();
+        mapTransform.x = dragStart.tx + (dx / rect.width) * 1000;
+        mapTransform.y = dragStart.ty + (dy / rect.height) * 500;
+        applyMapTransform();
+      }
+    });
+
+    worldSvg.addEventListener('pointerup', (e) => {
+      if (!isDragging) return;
+      isDragging = false;
+      if (!dragMoved && !state.locked) {
+        const pt = clientToSvgWorld(e.clientX, e.clientY);
+        const ll = svgToLatLon(pt.x, pt.y);
+        state.guessLatLon = ll;
+        renderGuessPin(pt.x, pt.y);
+        document.getElementById('lockGuessBtn').disabled = false;
+        sfx.pin();
+      }
+    });
+
+    /*****************************************************************
+     * 6. GAME STATE, TRIANGULATION & PASSPORT
+     *****************************************************************/
+    const state = {
+      mode: 'daily', // 'daily' | 'triangulation' | 'practice'
+      hardMode: false,
+      hardModeUsed: false,
+      showTriRings: false,
+      deck: [],
+      roundIdx: 0,
+      totalScore: 0,
+      results: [],
+      guessLatLon: null,
+      anchors: [],
+      locked: false
+    };
+
+    const PASSPORT_KEY = 'globe_drop_passport';
+    function loadPassport() {
+      try { return JSON.parse(localStorage.getItem(PASSPORT_KEY) || '{"stamps":{},"streak":0,"lastDaily":null}'); }
+      catch (e) { return { stamps: {}, streak: 0, lastDaily: null }; }
+    }
+    function savePassport(pp) {
+      try { localStorage.setItem(PASSPORT_KEY, JSON.stringify(pp)); } catch (e) {}
+    }
+    function recordPassportStamp(target, distKm) {
+      if (distKm > 250) return false;
+      const pp = loadPassport();
+      const existing = pp.stamps[target.name];
+      if (!existing || distKm < existing.bestDist) {
+        pp.stamps[target.name] = {
+          name: target.name, country: target.country, region: target.region,
+          lat: target.lat, lon: target.lon, bestDist: Math.round(distKm), date: TODAY_KEY
+        };
+        savePassport(pp);
+        return true;
+      }
+      return false;
+    }
+    function recordDailyCompletionForStreak() {
+      const pp = loadPassport();
+      if (pp.lastDaily === TODAY_KEY) return;
+      const y = new Date(); y.setDate(y.getDate() - 1);
+      const yKey = `${y.getFullYear()}-${String(y.getMonth() + 1).padStart(2, '0')}-${String(y.getDate()).padStart(2, '0')}`;
+      pp.streak = pp.lastDaily === yKey ? (pp.streak || 0) + 1 : 1;
+      pp.lastDaily = TODAY_KEY;
+      savePassport(pp);
+    }
+    function renderPassportBeacons() {
+      const pp = loadPassport();
+      const g = document.getElementById('passportBeacons');
+      if (!g) return;
+      g.innerHTML = Object.values(pp.stamps).map(s => {
+        const pt = latLonToSvg(s.lat, s.lon);
+        return `<g transform="translate(${pt.x}, ${pt.y})">
+          <circle r="8" fill="#10b981" fill-opacity="0.28" class="radar-ring" />
+          <circle r="3.5" fill="#34d399" stroke="#ffffff" stroke-width="0.9" />
+        </g>`;
+      }).join('');
+    }
+    window.openPassportModal = function() {
+      const pp = loadPassport();
+      const list = Object.values(pp.stamps).sort((a, b) => a.bestDist - b.bestDist);
+      const uniqueRegions = new Set(list.map(s => s.region)).size;
+      document.getElementById('ppStamps').textContent = list.length;
+      document.getElementById('ppRegions').textContent = `${uniqueRegions} / 6`;
+      document.getElementById('ppBestShot').textContent = list.length ? `${list[0].bestDist} km` : '—';
+      document.getElementById('ppStreak').textContent = `${pp.streak || 0}d`;
+      renderPassportBeacons();
+      const listEl = document.getElementById('passportStampList');
+      listEl.innerHTML = list.length ? list.map(s => `
+        <div class="flex items-center justify-between bg-slate-900/80 border border-emerald-500/25 rounded-xl px-3 py-2">
+          <div class="min-w-0">
+            <div class="font-bold text-white text-xs truncate">${escapeHtml(s.name)}</div>
+            <div class="text-[10px] text-slate-400 truncate">${escapeHtml(s.country)} • ${s.region}</div>
+          </div>
+          <span class="font-mono font-bold text-emerald-400 text-xs shrink-0 ml-2">${s.bestDist} km</span>
+        </div>
+      `).join('') : `<div class="col-span-full text-center text-slate-400 text-xs py-6">No stamps yet. Nail a location under 250 km to earn your first beacon!</div>`;
+      document.getElementById('passportModal').classList.remove('hidden');
+      sfx.click();
+    };
+    window.closePassportModal = () => document.getElementById('passportModal').classList.add('hidden');
+
+    function pickTriangulationAnchors(target) {
+      const candidates = ANCHOR_CITIES.filter(a => haversineKm(a.lat, a.lon, target.lat, target.lon) > 800);
+      return candidates.sort(() => Math.random() - 0.5).slice(0, 3);
+    }
+
+    function renderAnchorsOnOverlay() {
+      if (state.mode !== 'triangulation' || !state.anchors.length) return;
+      const target = state.deck[state.roundIdx];
+      const html = state.anchors.map(a => {
+        const pt = latLonToSvg(a.lat, a.lon);
+        const distKm = haversineKm(a.lat, a.lon, target.lat, target.lon);
+        const rx = (distKm / 40075) * 1000;
+        const ry = (distKm / 20037) * 500;
+        return `
+          ${state.showTriRings ? `<ellipse cx="${pt.x}" cy="${pt.y}" rx="${rx}" ry="${ry}" fill="rgba(167,139,250,0.04)" stroke="#a78bfa" stroke-width="1" stroke-dasharray="5 5" stroke-opacity="0.7" />` : ''}
+          <g transform="translate(${pt.x}, ${pt.y})">
+            <circle r="5.5" fill="#a78bfa" fill-opacity="0.28" class="anchor-dot" />
+            <circle r="2.8" fill="#c4b5fd" stroke="#ffffff" stroke-width="0.7" />
+            <text y="-7" text-anchor="middle" fill="#e9d5ff" font-size="8.5" font-family="JetBrains Mono, monospace" font-weight="700">${a.name}</text>
+          </g>
+        `;
+      }).join('');
+      mapOverlay.insertAdjacentHTML('afterbegin', html);
+    }
+
+    window.toggleTriRings = function() {
+      state.showTriRings = !state.showTriRings;
+      document.getElementById('ringToggleBtn').textContent = state.showTriRings ? 'Rings: ON' : 'Rings: OFF';
+      mapOverlay.innerHTML = '';
+      renderAnchorsOnOverlay();
+      if (state.guessLatLon) {
+        const gp = latLonToSvg(state.guessLatLon.lat, state.guessLatLon.lon);
+        mapOverlay.insertAdjacentHTML('beforeend', `<g transform="translate(${gp.x}, ${gp.y})" class="pin-pop"><circle r="7.5" fill="#38bdf8" fill-opacity="0.25" stroke="#38bdf8" stroke-width="1.3" /><circle r="3.2" fill="#38bdf8" stroke="#ffffff" stroke-width="0.9" /></g>`);
+      }
+      sfx.click();
+    };
+
+    function renderGuessPin(x, y) {
+      mapOverlay.innerHTML = '';
+      renderAnchorsOnOverlay();
+      mapOverlay.insertAdjacentHTML('beforeend', `
+        <g transform="translate(${x}, ${y})" class="pin-pop">
+          <circle r="7.5" fill="#38bdf8" fill-opacity="0.25" stroke="#38bdf8" stroke-width="1.3" />
+          <circle r="3.2" fill="#38bdf8" stroke="#ffffff" stroke-width="0.9" />
+        </g>
+      `);
+    }
+
+    function renderRevealOverlay(gp, tp) {
+      const mx = (gp.x + tp.x) / 2;
+      const my = (gp.y + tp.y) / 2 - Math.min(80, Math.hypot(tp.x - gp.x, tp.y - gp.y) * 0.22);
+      mapOverlay.insertAdjacentHTML('beforeend', `
+        <path d="M ${gp.x} ${gp.y} Q ${mx} ${my} ${tp.x} ${tp.y}" fill="none" stroke="#f59e0b" stroke-width="2" stroke-dasharray="6 5" class="arc-draw" />
+        <g transform="translate(${tp.x}, ${tp.y})">
+          <circle r="11" fill="#10b981" fill-opacity="0.32" class="radar-ring" />
+          <circle r="4.5" fill="#10b981" stroke="#ffffff" stroke-width="1.2" />
+        </g>
+      `);
+    }
+
+    window.switchMode = function(mode) {
+      state.mode = mode;
+      const isDaily = mode === 'daily';
+      const isTri = mode === 'triangulation';
+      document.getElementById('modeDailyBtn').className = isDaily
+        ? 'px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] font-extrabold uppercase tracking-wider bg-sky-500 text-slate-950 transition'
+        : 'px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] font-extrabold uppercase tracking-wider text-slate-400 hover:text-white transition';
+      document.getElementById('modeTriBtn').className = isTri
+        ? 'px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] font-extrabold uppercase tracking-wider bg-violet-500 text-slate-950 transition'
+        : 'px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] font-extrabold uppercase tracking-wider text-slate-400 hover:text-white transition';
+      document.getElementById('modePracticeBtn').className = mode === 'practice'
+        ? 'px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] font-extrabold uppercase tracking-wider bg-emerald-500 text-slate-950 transition'
+        : 'px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] font-extrabold uppercase tracking-wider text-slate-400 hover:text-white transition';
+
+      document.getElementById('ringToggleBtn').classList.toggle('hidden', !isTri);
+      state.deck = isDaily ? getDailyFiveLocations() : [...LOCATIONS].sort(() => Math.random() - 0.5).slice(0, 5);
+      state.roundIdx = 0; state.totalScore = 0; state.results = []; state.hardModeUsed = state.hardMode;
+      document.getElementById('dailyStatusText').textContent = isDaily
+        ? `Today's Theme: ${TODAY_THEME.label} — Complete all 5 rounds for the leaderboard.`
+        : isTri
+          ? 'No-Name Triangulation — Use the 3 anchor distance clues to pinpoint the target.'
+          : 'Practice Mode — Unlimited random 5-round runs (not ranked).';
+      sfx.click();
+      loadRound();
+    };
+
+    window.toggleHardMode = function() {
+      state.hardMode = !state.hardMode;
+      if (state.roundIdx === 0 && !state.locked) state.hardModeUsed = state.hardMode;
+      document.getElementById('hardDot').className = state.hardMode ? 'w-2 h-2 rounded-full bg-amber-400' : 'w-2 h-2 rounded-full bg-slate-500';
+      document.getElementById('hardBonusBadge').classList.toggle('hidden', !state.hardMode);
+      renderTargetCard();
+      sfx.click();
+    };
+
+    function renderTargetCard() {
+      const target = state.deck[state.roundIdx];
+      if (!target) return;
+      const isTri = state.mode === 'triangulation';
+      const hideIdentity = (state.hardMode || isTri) && !state.locked;
+
+      document.getElementById('roundPill').textContent = `Round ${state.roundIdx + 1} / 5`;
+      document.getElementById('regionBadge').textContent = hideIdentity ? 'Classified' : target.region;
+      document.getElementById('targetName').textContent = hideIdentity ? '??? Mystery Coordinates' : target.name;
+      document.getElementById('targetCountry').textContent = hideIdentity
+        ? (isTri ? 'Use the 3 anchor distance clues below' : 'Hard Mode Active — Clue only (+15% Bonus)')
+        : target.country;
+
+      const clueEl = document.getElementById('targetClue');
+      clueEl.classList.toggle('hidden', isTri && !state.locked);
+      clueEl.innerHTML = `<span class="font-bold text-amber-400 uppercase text-[10px] tracking-wider mr-1.5">Intel:</span>${escapeHtml(target.clue)}`;
+
+      const triBox = document.getElementById('triCluesBox');
+      if (isTri) {
+        triBox.classList.remove('hidden');
+        triBox.innerHTML = state.anchors.map((a, i) => {
+          const d = Math.round(haversineKm(a.lat, a.lon, target.lat, target.lon));
+          const extra = i === 2
+            ? ` • ${target.lat >= 0 ? `${Math.round(target.lat)}°N` : `${Math.round(Math.abs(target.lat))}°S`} lat`
+            : (target.lon > a.lon ? ` • East of ${a.name}` : ` • West of ${a.name}`);
+          return `<div class="bg-violet-950/55 border border-violet-500/40 rounded-xl px-3 py-2 text-xs font-mono text-violet-200"><strong class="text-white">${d.toLocaleString()} km</strong> from ${a.name}${extra}</div>`;
+        }).join('');
+      } else {
+        triBox.classList.add('hidden');
+      }
+    }
+
+    function renderRoundLog() {
+      const strip = document.getElementById('roundLogStrip');
+      strip.innerHTML = [0, 1, 2, 3, 4].map(i => {
+        const r = state.results[i];
+        if (!r) {
+          return `<div class="rounded-xl border border-slate-800/80 bg-slate-900/40 px-2 py-2 text-center">
+            <div class="text-[10px] font-bold text-slate-500 uppercase">R${i + 1}</div>
+            <div class="text-xs font-mono text-slate-600">—</div>
+          </div>`;
+        }
+        const tier = r.distKm < 150 ? 'border-emerald-500/50 text-emerald-300' : r.distKm < 600 ? 'border-amber-500/50 text-amber-300' : 'border-red-500/40 text-red-300';
+        return `<div class="rounded-xl border bg-slate-900/80 px-2 py-2 text-center ${tier}">
+          <div class="text-[10px] font-bold uppercase opacity-75">R${i + 1}</div>
+          <div class="text-xs font-mono font-extrabold">${r.score}</div>
+        </div>`;
+      }).join('');
+    }
+
+    function loadRound() {
+      state.locked = false;
+      state.guessLatLon = null;
+      mapOverlay.innerHTML = '';
+      resetMapView();
+      state.anchors = state.mode === 'triangulation' ? pickTriangulationAnchors(state.deck[state.roundIdx]) : [];
+      document.getElementById('lockGuessBtn').classList.remove('hidden');
+      document.getElementById('lockGuessBtn').disabled = true;
+      document.getElementById('nextRoundBtn').classList.add('hidden');
+      document.getElementById('roundResultBanner').classList.add('hidden');
+      document.getElementById('totalScoreDisplay').textContent = state.totalScore.toLocaleString();
+      renderAnchorsOnOverlay();
+      renderTargetCard();
+      renderRoundLog();
+    }
+
+    window.lockInGuess = function() {
+      if (state.locked || !state.guessLatLon) return;
+      state.locked = true;
+      const target = state.deck[state.roundIdx];
+      const distKm = haversineKm(state.guessLatLon.lat, state.guessLatLon.lon, target.lat, target.lon);
+      const pts = scoreFromDistance(distKm, state.hardMode);
+      state.totalScore += pts;
+      state.results.push({ name: target.name, distKm: Math.round(distKm), score: pts });
+
+      if (recordPassportStamp(target, distKm)) {
+        showToast(`Passport Stamped! ${target.name} (${Math.round(distKm)} km)`, 'emerald');
+      }
+
+      if (distKm < 200) sfx.bullseye();
+      else if (distKm < 1200) sfx.lock();
+      else sfx.miss();
+
+      renderRevealOverlay(latLonToSvg(state.guessLatLon.lat, state.guessLatLon.lon), latLonToSvg(target.lat, target.lon));
+      renderTargetCard();
+      renderRoundLog();
+      document.getElementById('totalScoreDisplay').textContent = state.totalScore.toLocaleString();
+
+      const rb = document.getElementById('roundResultBanner');
+      rb.classList.remove('hidden');
+      rb.textContent = `${Math.round(distKm).toLocaleString()} km away • +${pts} pts`;
+      rb.className = `px-3 py-1.5 rounded-xl border text-xs sm:text-sm font-mono font-extrabold shrink-0 ${
+        distKm < 250 ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300' :
+        distKm < 1200 ? 'bg-amber-500/20 border-amber-500/50 text-amber-300' :
+        'bg-red-500/20 border-red-500/50 text-red-300'
+      }`;
+
+      document.getElementById('lockGuessBtn').classList.add('hidden');
+      const nextBtn = document.getElementById('nextRoundBtn');
+      nextBtn.classList.remove('hidden');
+      nextBtn.textContent = state.roundIdx === 4 ? 'View Summary →' : 'Next Round →';
+    };
+
+    window.nextRound = function() {
+      if (state.roundIdx >= 4) {
+        openSummaryModal();
+      } else {
+        state.roundIdx++;
+        loadRound();
+      }
+    };
+
+    /*****************************************************************
+     * 7. WORDLE-STYLE SHAREABLE RESULT GRID
+     *****************************************************************/
+    function buildEmojiGrid() {
+      const totalDist = state.results.reduce((s, r) => s + r.distKm, 0);
+      const tier = d => d < 150 ? '🟩' : d < 600 ? '🟨' : d < 1800 ? '🟧' : '🟥';
+      const squares = state.results.map(r => tier(r.distKm)).join('');
+      const modeLabel = state.mode === 'daily' ? `Daily (${TODAY_THEME.label})` : state.mode === 'triangulation' ? 'Triangulation' : 'Practice';
+      const breakdown = state.results.map((r, i) => `R${i + 1}: ${tier(r.distKm)} ${r.score} pts (${r.distKm.toLocaleString()} km)`).join('\n');
+      return `GLOBE DROP • ${TODAY_KEY}\n${modeLabel}${state.hardModeUsed ? ' • Hard +15%' : ''}\nScore: ${state.totalScore.toLocaleString()} / 5,000 | Total Dist: ${totalDist.toLocaleString()} km\n${squares}\n${breakdown}`;
+    }
+
+    function openSummaryModal() {
+      sfx.fanfare();
+      if (state.mode === 'daily') recordDailyCompletionForStreak();
+      document.getElementById('summaryBadge').textContent =
+        state.mode === 'daily' ? `Daily Complete • ${TODAY_THEME.label}` :
+        state.mode === 'triangulation' ? 'Triangulation Complete' : 'Practice Run Complete';
+      document.getElementById('summaryTitle').textContent = `${state.totalScore.toLocaleString()} / 5,000`;
+      document.getElementById('emojiGridPreview').textContent = buildEmojiGrid();
+      document.getElementById('leaderboardSubmitBox').classList.toggle('hidden', state.mode !== 'daily');
+      document.getElementById('callsignInput').value = localStorage.getItem('globe_drop_callsign') || '';
+      document.getElementById('submitScoreBtn').disabled = false;
+      document.getElementById('submitScoreBtn').textContent = 'Post';
+      document.getElementById('copyResultBtn').textContent = 'Copy Result';
+      document.getElementById('summaryModal').classList.remove('hidden');
+    }
+
+    window.closeSummaryModal = () => document.getElementById('summaryModal').classList.add('hidden');
+
+    window.copyShareGrid = function() {
+      const ta = document.createElement('textarea');
+      ta.value = buildEmojiGrid();
+      document.body.appendChild(ta); ta.select();
+      try {
+        document.execCommand('copy');
+        document.getElementById('copyResultBtn').textContent = 'Copied! ✓';
+        showToast('Result grid copied to clipboard!', 'emerald');
+      } catch (e) {
+        showToast('Could not copy automatically.', 'amber');
+      }
+      ta.remove();
+    };
+
+    /*****************************************************************
+     * 8. DAILY MIDNIGHT COUNTDOWN
+     *****************************************************************/
+    function updateCountdown() {
+      const now = new Date();
+      const midnight = new Date(now);
+      midnight.setHours(24, 0, 0, 0);
+      const diff = Math.max(0, Math.floor((midnight - now) / 1000));
+      const h = String(Math.floor(diff / 3600)).padStart(2, '0');
+      const m = String(Math.floor((diff % 3600) / 60)).padStart(2, '0');
+      const s = String(diff % 60).padStart(2, '0');
+      document.getElementById('midnightCountdown').textContent = `${h}:${m}:${s}`;
+    }
+    setInterval(updateCountdown, 1000);
+    updateCountdown();
+
+    /*****************************************************************
+     * 9. ONLINE DAILY LEADERBOARD (Firebase Firestore + Local Fallback)
+     *****************************************************************/
+    let db = null;
+    let auth = null;
+    let usingFirebase = false;
+    let firestoreOps = null;
+    const LOCAL_LB_KEY = `globe_drop_lb_${TODAY_KEY}`;
+
+    async function initLeaderboardBackend() {
+      try {
+        if (typeof __firebase_config === 'undefined' || !__firebase_config) return;
+        const appMod = await import('https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js');
+        const authMod = await import('https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js');
+        const fsMod = await import('https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js');
+
+        const config = JSON.parse(__firebase_config);
+        const app = appMod.initializeApp(config);
+        auth = authMod.getAuth(app);
+        db = fsMod.getFirestore(app);
+        firestoreOps = fsMod;
+
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await authMod.signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await authMod.signInAnonymously(auth);
+        }
+        usingFirebase = true;
+        document.getElementById('lbBackendBadge').textContent = '● Live Online Sync';
+        document.getElementById('lbBackendBadge').className = 'text-emerald-400';
+      } catch (e) {
+        usingFirebase = false;
+        document.getElementById('lbBackendBadge').textContent = '● Local Daily Board';
+        document.getElementById('lbBackendBadge').className = 'text-amber-400';
+      }
+    }
+
+    function getLocalEntries() {
+      try { return JSON.parse(localStorage.getItem(LOCAL_LB_KEY) || '[]'); }
+      catch (e) { return []; }
+    }
+
+    window.submitDailyScore = async function() {
+      const btn = document.getElementById('submitScoreBtn');
+      const callsign = (document.getElementById('callsignInput').value || '').trim().slice(0, 16) || 'Explorer';
+      localStorage.setItem('globe_drop_callsign', callsign);
+      const totalDist = state.results.reduce((s, r) => s + r.distKm, 0);
+      const entry = {
+        callsign,
+        score: state.totalScore,
+        distKm: totalDist,
+        hard: state.hardModeUsed,
+        date: TODAY_KEY,
+        ts: Date.now()
+      };
+
+      btn.disabled = true;
+      btn.textContent = 'Saving...';
+
+      if (usingFirebase && db && auth?.currentUser) {
+        try {
+          const appId = typeof __app_id !== 'undefined' ? __app_id : 'globe-drop-app';
+          const colRef = firestoreOps.collection(db, 'artifacts', appId, 'public', 'data', `lb_${TODAY_KEY}`);
+          await firestoreOps.addDoc(colRef, entry);
+          showToast('Score posted to live daily leaderboard!', 'emerald');
+          btn.textContent = 'Posted ✓';
+          return;
+        } catch (err) {
+          // Fall back seamlessly to local board
+        }
+      }
+
+      const entries = getLocalEntries();
+      entries.push(entry);
+      localStorage.setItem(LOCAL_LB_KEY, JSON.stringify(entries));
+      showToast('Score saved to today\'s leaderboard!', 'emerald');
+      btn.textContent = 'Posted ✓';
+    };
+
+    window.openLeaderboardModal = async function() {
+      document.getElementById('leaderboardModal').classList.remove('hidden');
+      const listEl = document.getElementById('leaderboardList');
+      listEl.innerHTML = `<div class="text-center text-slate-400 text-xs py-8 font-mono">Loading today's ranks...</div>`;
+
+      let entries = [];
+      if (usingFirebase && db && auth?.currentUser) {
+        try {
+          const appId = typeof __app_id !== 'undefined' ? __app_id : 'globe-drop-app';
+          const colRef = firestoreOps.collection(db, 'artifacts', appId, 'public', 'data', `lb_${TODAY_KEY}`);
+          const snap = await firestoreOps.getDocs(colRef);
+          snap.forEach(doc => entries.push(doc.data()));
+        } catch (err) {
+          entries = getLocalEntries();
+        }
+      } else {
+        entries = getLocalEntries();
+      }
+
+      entries.sort((a, b) => (b.score - a.score) || ((a.distKm || 99999) - (b.distKm || 99999)));
+
+      if (!entries.length) {
+        listEl.innerHTML = `<div class="text-center text-slate-400 text-xs py-10">No scores posted yet for ${TODAY_KEY}.<br/>Complete the Daily 5 to claim #1!</div>`;
+        return;
+      }
+
+      listEl.innerHTML = entries.slice(0, 25).map((e, i) => `
+        <div class="flex items-center justify-between bg-slate-900/85 border ${i === 0 ? 'border-amber-400/60' : 'border-slate-800'} rounded-xl px-3.5 py-2.5">
+          <div class="flex items-center gap-3 min-w-0">
+            <span class="font-mono font-black text-sm w-6 ${i === 0 ? 'text-amber-400' : i === 1 ? 'text-slate-200' : i === 2 ? 'text-amber-600' : 'text-slate-500'}">#${i + 1}</span>
+            <div class="min-w-0">
+              <div class="font-bold text-white text-sm truncate">${escapeHtml(e.callsign || 'Explorer')}${e.hard ? ' <span class="text-[9px] text-amber-400 font-mono">HARD</span>' : ''}</div>
+              <div class="text-[10px] font-mono text-slate-400">${(e.distKm || 0).toLocaleString()} km total error</div>
+            </div>
+          </div>
+          <div class="font-mono font-black text-sky-400 text-sm shrink-0">${(e.score || 0).toLocaleString()}</div>
+        </div>
+      `).join('');
+    };
+
+    window.closeLeaderboardModal = () => document.getElementById('leaderboardModal').classList.add('hidden');
+
+    /*****************************************************************
+     * 10. BOOT
+     *****************************************************************/
+    loadWorldMap();
+    initLeaderboardBackend();
+    switchMode('daily');
+  </script>
+</body>
+</html>
