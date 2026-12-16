@@ -1,2 +1,0 @@
-# globe-drop
-geography game
